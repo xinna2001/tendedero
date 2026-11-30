@@ -86,6 +86,8 @@ def send(root, operation, args, text=None):
         request["noteID"] = str(uuid.UUID(args.note_id))
     if args.revision is not None:
         request["expectedRevision"] = args.revision
+    if args.layer_id:
+        request["layerID"] = str(uuid.UUID(args.layer_id))
     data = json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(data).hexdigest()
     receipt_path = root / "Receipts" / (request_id + ".json")
@@ -121,6 +123,17 @@ def send(root, operation, args, text=None):
                       editedSinceDelivery=saved["revision"] > note["revision"])
     if "notes" in receipt:
         result["notes"] = receipt["notes"]
+    if "layers" in receipt:
+        result["layers"] = receipt["layers"]
+        result["activeLayerID"] = receipt.get("activeLayerID")
+        if operation == "layer.delete":
+            saved = json.loads((root / "layers.json").read_bytes())
+            target = str(uuid.UUID(args.layer_id))
+            if any(str(uuid.UUID(layer["id"])) == target for layer in saved["layers"]):
+                raise RuntimeError("应用回执后，待删除图层仍然存在。")
+            if not saved["layers"] or saved["activeID"] not in [layer["id"] for layer in saved["layers"]]:
+                raise RuntimeError("删除后的图层状态无效。")
+            result["verified"] = True
     return result
 
 
@@ -133,9 +146,12 @@ def arm_path(root, args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["hang", "update", "show", "hide", "list", "install", "arm", "consume", "cancel", "status"])
+    parser.add_argument("command", choices=["hang", "update", "show", "hide", "list", "layers", "delete-layer",
+                                          "install", "arm", "consume", "cancel", "status"])
     parser.add_argument("--content-file"); parser.add_argument("--text")
     parser.add_argument("--request-id"); parser.add_argument("--note-id"); parser.add_argument("--revision", type=int)
+    parser.add_argument("--layer-id")
+    parser.add_argument("--confirm", action="store_true", help="Confirm deletion of the specified layer, keeping source files")
     parser.add_argument("--app"); parser.add_argument("--source-app"); parser.add_argument("--install-root")
     parser.add_argument("--data-root"); parser.add_argument("--no-launch", action="store_true")
     parser.add_argument("--session"); parser.add_argument("--sender")
@@ -143,6 +159,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise RuntimeError("图绳桌面应用需要 macOS 14 或以上。")
+    if args.command == "delete-layer" and (not args.layer_id or not args.confirm):
+        raise RuntimeError("删除图层需要明确的 --layer-id 和 --confirm；先备份并确认用户授权。")
     root = Path(args.data_root).expanduser().resolve() if args.data_root else Path.home() / "Library/Application Support/ClipLine"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if args.command == "cancel":
@@ -170,7 +188,8 @@ def main():
         if args.command == "consume":
             arm_path(root, args).unlink(missing_ok=True)
         return result
-    return send(root, {"show": "line.show", "hide": "line.hide", "list": "note.list"}[args.command], args)
+    return send(root, {"show": "line.show", "hide": "line.hide", "list": "note.list",
+                       "layers": "layer.list", "delete-layer": "layer.delete"}[args.command], args)
 
 
 if __name__ == "__main__":

@@ -113,3 +113,10 @@
 "Rename layer" = "Rename layer";
 "Save" = "Save";
 "Screenshot: Command+Shift+4 (macOS)" = "Screenshot: Command+Shift+4 (macOS)";
+
+/* Layer deletion */
+"Delete layer" = "Delete layer";
+"Delete the current layer; source files are kept" = "Delete the current layer; source files are kept";
+"Keep at least one layer" = "Keep at least one layer";
+"Delete layer “%@”?" = "Delete layer “%@”?";
+"This removes the layer and its %d cards from the line. Notes, images and other source files are kept." = "This removes the layer and its %d cards from the line. Notes, images and other source files are kept.";

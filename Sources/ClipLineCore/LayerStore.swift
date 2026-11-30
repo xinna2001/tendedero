@@ -13,11 +13,12 @@ private struct LayerDocument: Codable {
 }
 
 public enum LayerStoreError: LocalizedError {
-    case invalidDocument, unknownLayer
+    case invalidDocument, unknownLayer, lastLayer
     public var errorDescription: String? {
         switch self {
         case .invalidDocument: return "图层数据无法读取，原文件已保留。"
         case .unknownLayer: return "找不到这个图层。"
+        case .lastLayer: return "至少需要保留一个图层。"
         }
     }
 }
@@ -63,6 +64,21 @@ public final class LayerStore {
     public func selectNext() throws {
         let index = document.layers.firstIndex { $0.id == activeID }!
         try select(document.layers[(index + 1) % document.layers.count].id)
+    }
+
+    /// Delete only the layer, never its source files. If the active layer is
+    /// removed, select its predecessor (or the new first layer).
+    public func delete(_ id: UUID) throws {
+        guard let index = document.layers.firstIndex(where: { $0.id == id }) else {
+            throw LayerStoreError.unknownLayer
+        }
+        guard document.layers.count > 1 else { throw LayerStoreError.lastLayer }
+        var next = document
+        next.layers.remove(at: index)
+        if next.activeID == id {
+            next.activeID = next.layers[max(0, index - 1)].id
+        }
+        try commit(next)
     }
 
     public func renameActive(_ name: String) throws {

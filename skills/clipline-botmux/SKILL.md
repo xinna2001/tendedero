@@ -41,14 +41,19 @@ python3 scripts/clipline.py consume --session SESSION_ID --sender OPEN_ID --requ
 - 修改时执行 `update --note-id UUID --revision CURRENT_REVISION --request-id MESSAGE_ID --content-file /absolute/note.txt`。版本冲突时先读回，不覆盖人工编辑。
 - 执行 `show` / `hide` 展示或收起挂绳。
 - 执行 `status` 查看运行版本、联动协议和快捷键权限状态。
+- 1.8.1 起执行 `layers` 读取全部图层和当前图层。用户明确要求删除时，先备份本机数据，再执行
+  `delete-layer --layer-id UUID --confirm --request-id MESSAGE_ID`；批量操作给每层使用稳定且不同的请求 ID，
+  逐层核对 `verified:true`，最后重新 `layers` 读回。只删除图层及挂卡关系，源文件不删；最后一层不可删除。
 
 ## 安装与权限
 
-第一次缺少应用时，脚本从自有 GitHub 正式 Release 获取 `ClipLine-*-macos-universal.zip`，验证 SHA-256 和应用身份后安装。没有对应 Release 时从自有 `v1.8.0` 标签构建。不要替换上游 Tendedero，也不要清理便签目录。已有旧包需要更新时先正常退出并保留旧包。
+第一次缺少应用时，脚本从自有 GitHub 正式 Release 获取 `ClipLine-*-macos-universal.zip`，验证 SHA-256 和应用身份后安装。没有对应 Release 时从自有 `v1.8.1` 标签构建。不要替换上游 Tendedero，也不要清理便签目录。已有旧包需要更新时先正常退出并保留旧包。
 
 截图沿用macOS的Command+Shift+4等系统快捷键，应用不注册Shift+Z，也不提供自定义截图。Caps Lock+Shift展示/收起，Shift+↓循环切层，不需要辅助功能权限；编辑便签时暂停Shift+↓切层以保留文字选中。
 
 新增文字默认挂到当前图层；更新已经挂着的便签时切回它所在的图层。所有图层和当前层保存在layers.json，旧版已有挂卡自动进入第一层；不要手动改写或删除这份文件。只保留顶部回形针，菜单中“退出图绳”可正常保存后退出。叉号/取下只移除展示，垃圾桶会把便签文件移到系统废纸篓。
+
+挂绳末尾依次为“新建便签”“新建图层”“删除图层”。界面删除有确认框，取消不改状态；删除后源文件保留。
 
 ## 隔离验证
 

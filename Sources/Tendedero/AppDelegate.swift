@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         line.onNewNote = { [weak self] in self?.newNote() }
         line.onNewLayer = { [weak self] in self?.newLayer() }
+        line.onDeleteLayer = { [weak self] in self?.deleteLayer() }
         line.onError = { [weak self] message in self?.showError(message) }
         line.onEditNote = { [weak self] id in self?.editNote(id) }
         line.onDeleteNote = { [weak self] id in self?.deleteNote(id) }
@@ -255,6 +256,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showLine()
     }
 
+    private func deleteLayer() {
+        guard line.canDeleteLayer, !GrabView.isDragging, NSApp.modalWindow == nil,
+              noteEditor.close(), let id = line.activeLayerID,
+              let layer = line.layers.first(where: { $0.id == id }) else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(format: L("Delete layer “%@”?"), layer.name)
+        alert.informativeText = String(format: L("This removes the layer and its %d cards from the line. Notes, images and other source files are kept."), layer.paths.count)
+        // Return/Escape cancel; a destructive action needs an explicit click.
+        alert.addButton(withTitle: L("Cancel"))
+        alert.addButton(withTitle: L("Delete layer"))
+        alert.buttons[0].keyEquivalent = "\r"
+        alert.buttons[1].hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        #if DEBUG
+        if let confirm = layerDeleteResponseForUIChecks,
+           CommandLine.arguments.contains("--ui-checks"),
+           ProcessInfo.processInfo.environment["CLIPLINE_DATA_ROOT"] != nil {
+            layerDeleteResponseForUIChecks = nil
+            // A modal loop entered from a main-queue action cannot drain a
+            // nested DispatchQueue.main block. Drive its real button using a
+            // timer registered specifically in the modal run-loop mode.
+            let button = alert.buttons[confirm ? 1 : 0]
+            let timer = Timer(timeInterval: 0.1, repeats: false) { _ in
+                MainActor.assumeIsolated { button.performClick(nil) }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+        }
+        #endif
+        let response = alert.runModal()
+        #if DEBUG
+        layerDeleteResponsesForUIChecks.append(response.rawValue)
+        #endif
+        guard response == .alertSecondButtonReturn else { return }
+        do {
+            try line.deleteLayer(id)
+            showLine()
+            updateStatusIcon()
+        } catch { showError(error.localizedDescription) }
+    }
+
     private func renameLayer() {
         guard noteEditor.close() else { return }
         let alert = NSAlert()
@@ -287,6 +329,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard noteEditor.close() else { throw NoteStoreError.conflict }
             setRevealed(false)
         case "note.list": return BridgeReceipt(id: request.id, success: true, notes: try ClipPaths.notes.all(), shown: isRevealed)
+        case "layer.list":
+            return BridgeReceipt(id: request.id, success: true, layers: line.layers, activeLayerID: line.activeLayerID)
+        case "layer.delete":
+            guard !GrabView.isDragging, NSApp.modalWindow == nil, noteEditor.close() else {
+                throw NoteStoreError.conflict
+            }
+            try line.deleteLayer(request.layerID!)
+            updateStatusIcon()
+            return BridgeReceipt(id: request.id, success: true, layers: line.layers, activeLayerID: line.activeLayerID)
         default: throw BridgeError.invalidRequest
         }
         if let note {
@@ -312,6 +363,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     #if DEBUG
+    private var layerDeleteResponseForUIChecks: Bool?
+    private var layerDeleteResponsesForUIChecks: [Int] = []
+
     private func runUIChecks() {
         for number in 1...3 {
             if let note = try? ClipPaths.notes.create(text: "参考便签 \(number)") {
@@ -416,7 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func runLayerUIChecks(_ initialReport: [String: Any]) {
         Task { @MainActor in
             var report = initialReport
-            func settle() async { try? await Task.sleep(nanoseconds: 350_000_000) }
+            func settle() async { try? await Task.sleep(nanoseconds: 700_000_000) }
             func record(_ key: String, _ passed: Bool) {
                 report[key] = passed
                 if !passed { report["success"] = false }
@@ -424,6 +478,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let first = line.activeLayerID!
             let firstPaths = line.items.filter { !$0.falling }.map(\.url.path)
             await settle()
+            let noteRect = line.hitRects[Line.emptyClipID] ?? .zero
+            let newRect = line.hitRects[Line.newLayerClipID] ?? .zero
+            let deleteRect = line.hitRects[Line.deleteLayerClipID] ?? .zero
+            let lastCardX = line.items.last.flatMap { line.hitRects[$0.id]?.maxX } ?? 0
+            record("layerControlsFollowNoteClip", noteRect.minX > lastCardX
+                   && newRect.minX > noteRect.maxX && deleteRect.minX > newRect.maxX)
+            record("trailingControlsVisible", noteRect.minX >= 0 && deleteRect.maxX <= panel.frame.width)
+            clickClipForUIChecks(Line.deleteLayerClipID)
+            record("lastLayerDeleteClipDisabled", line.layers.count == 1 && NSApp.modalWindow == nil)
+            let singleMenu = NSMenu(); menuNeedsUpdate(singleMenu); singleMenu.update()
+            record("lastLayerDeleteMenuDisabled", singleMenu.items.first { $0.title == L("Delete layer") }?.isEnabled == false)
             clickClipForUIChecks(Line.newLayerClipID)
             await settle()
             record("newLayerClipCreatesEmptyLayer", line.layers.count == 2 && line.activeLayerID != first && line.liveCount == 0)
@@ -489,6 +554,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let menu = NSMenu(); menuNeedsUpdate(menu)
             let titles = menu.items.map(\.title)
             record("noCustomCaptureOrPermissionMenu", !titles.contains { $0.contains("Shift+Z") || $0.contains("权限") || $0.lowercased().contains("permissions") })
+            record("deleteLayerMenuPresent", titles.contains(L("Delete layer")))
+
+            // Drive the real delete peg and both buttons of its actual NSAlert.
+            if let note = try? ClipPaths.notes.create(text: "删除图层不能删除这份原文") {
+                let source = ClipPaths.notes.url(for: note.id)
+                _ = line.hang(source)
+                await settle()
+                let beforeDelete = line.layers
+                layerDeleteResponseForUIChecks = false
+                clickClipForUIChecks(Line.deleteLayerClipID)
+                await settle()
+                record("cancelLayerDeletionPreservesState", line.layers == beforeDelete && line.activeLayerID == third)
+                layerDeleteResponseForUIChecks = true
+                clickClipForUIChecks(Line.deleteLayerClipID)
+                await settle()
+                record("deleteLayerClipRemovesCurrentLayer", line.layers.count == 2 && line.activeLayerID == second)
+                record("deleteLayerKeepsSourceNote", (try? ClipPaths.notes.read(note.id).text) == "删除图层不能删除这份原文")
+                record("deleteLayerPersistsAndKeepsFirstTwo", Line().layers == Array(beforeDelete.prefix(2))
+                       && Line().activeLayerID == second)
+            } else { record("deleteLayerClipRemovesCurrentLayer", false) }
             nextLayer(first)
             await settle()
             if let view = panel.contentView {
@@ -500,7 +585,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .write(to: ClipPaths.base.appendingPathComponent("layers-preview.png"))
                 }
             }
+            for number in 1...15 {
+                if let note = try? ClipPaths.notes.create(text: "滚动验证 \(number)") {
+                    _ = line.hang(ClipPaths.notes.url(for: note.id))
+                }
+            }
+            await settle()
+            let endRect = line.hitRects[Line.deleteLayerClipID] ?? .zero
+            record("manyCardsKeepTrailingControlsVisible", endRect.width > 0 && endRect.maxX <= panel.frame.width
+                   && (line.hitRects[Line.emptyClipID]?.minX ?? -1) > 0)
+            line.scroll(by: 100_000)
+            await settle()
+            let firstRect = line.items.first.flatMap { line.hitRects[$0.id] } ?? .zero
+            record("scrollReachesOldestCard", firstRect.width > 0 && firstRect.minX >= 0 && firstRect.maxX <= panel.frame.width)
             report["layerShortcutCount"] = layerShortcutCount
+            report["layerDeleteDialogResponses"] = layerDeleteResponsesForUIChecks
             try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
                 .write(to: ClipPaths.base.appendingPathComponent("ui-checks.json"))
             NSApp.terminate(nil)
@@ -697,7 +796,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cardFrame(for id: UUID) -> CGRect? {
         guard let index = line.items.firstIndex(where: { $0.id == id }) else { return nil }
         let width = panel.frame.width
-        let x = Layout.x(index: index, count: line.items.count, width: width,
+        let live = line.items.filter { !$0.falling }
+        guard let liveIndex = live.firstIndex(where: { $0.id == id }) else { return nil }
+        let x = Layout.x(index: liveIndex, count: live.count + Line.trailingClipCount, width: width,
                          visible: line.visibleCount, scroll: line.scroll)
         let viewTop = Layout.ropeY(x: x, width: width) - Layout.pinAbove
         let cardTop = viewTop + PeggedView.cardOffsetBelowTop
@@ -942,7 +1043,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var overPhoto = line.hitRects.values.contains { $0.insetBy(dx: -4, dy: -4).contains(flipped) }
         // A line longer than the screen also takes the band the photos hang
         // in, gaps included, so a swipe anywhere along it moves it.
-        if !overPhoto, line.items.count + 1 > line.visibleCount {
+        if !overPhoto, line.liveCount + Line.trailingClipCount > line.visibleCount {
             let band = line.hitRects.values.reduce(CGRect.null) { $0.union($1) }
             overPhoto = !band.isNull && flipped.y >= band.minY - 4 && flipped.y <= band.maxY + 4
         }
@@ -970,8 +1071,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateCapacity() {
-        let usable = panel.frame.width - 360
-        let fits = max(3, min(12, Int(usable / Layout.spacing)))
+        let usable = panel.frame.width - 200
+        let fits = max(Line.trailingClipCount + 1, min(12, Int(usable / Layout.spacing) + 1))
         line.visibleCount = fits
         line.maxItems = Line.keepOnLine ?? Int.max
     }
@@ -1012,6 +1113,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(ClosureMenuItem(L("New note")) { [weak self] in self?.newNote() })
         menu.addItem(ClosureMenuItem(L("New layer")) { [weak self] in self?.newLayer() })
+        let delete = ClosureMenuItem(L("Delete layer")) { [weak self] in self?.deleteLayer() }
+        if !line.canDeleteLayer { delete.action = nil; delete.isEnabled = false }
+        menu.addItem(delete)
         menu.addItem(ClosureMenuItem(L("Next layer · Shift+Down")) { [weak self] in self?.nextLayer() })
         let layersItem = NSMenuItem(title: line.layerPosition, action: nil, keyEquivalent: "")
         let layerMenu = NSMenu()

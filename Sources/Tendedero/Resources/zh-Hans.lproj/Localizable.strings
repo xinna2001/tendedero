@@ -111,3 +111,10 @@
 "Rename layer" = "重命名图层";
 "Save" = "保存";
 "Screenshot: Command+Shift+4 (macOS)" = "截图：Command＋Shift＋4（macOS）";
+
+/* Layer deletion */
+"Delete layer" = "删除图层";
+"Delete the current layer; source files are kept" = "删除当前图层；保留源文件";
+"Keep at least one layer" = "至少保留一个图层";
+"Delete layer “%@”?" = "删除图层“%@”？";
+"This removes the layer and its %d cards from the line. Notes, images and other source files are kept." = "将从挂绳上移除该图层及其中的 %d 张卡片。便签、图片等源文件仍然保留。";
