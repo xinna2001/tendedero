@@ -59,27 +59,33 @@ struct LineView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let contentWidth = max(200, width - 160)
             let live = line.items.filter { !$0.falling }
+            let count = live.count + Line.trailingClipCount
             ZStack(alignment: .topLeading) {
                 Rope(width: width)
-                NewLayerClip(line: line)
-                    .position(x: 80, y: Layout.ropeY(x: 80, width: width) + 29)
 
                 ForEach(Array(live.enumerated()), id: \.element.id) { index, item in
-                    let x = 160 + Layout.x(index: index, count: live.count + 1, width: contentWidth,
+                    let x = Layout.x(index: index, count: count, width: width,
                                           visible: line.visibleCount, scroll: line.scroll)
                     let ropeY = Layout.ropeY(x: x, width: width)
                     PeggedView(item: item, line: line)
                         .frame(width: Layout.cardWidth, height: Layout.panelHeight - ropeY, alignment: .top)
                         // Photos scrolled towards an edge fade out before they reach it.
-                        .opacity(min(1, max(0, min(x - 160, width - x) / 90)))
+                        .opacity(min(1, max(0, min(x, width - x) / 90)))
                         .position(x: x, y: ropeY - Layout.pinAbove + (Layout.panelHeight - ropeY) / 2)
                 }
-                let addX = 160 + Layout.x(index: live.count, count: live.count + 1, width: contentWidth,
+                let addX = Layout.x(index: live.count, count: count, width: width,
                                          visible: line.visibleCount, scroll: line.scroll)
                 EmptyNoteClip(action: { line.onNewNote() })
                     .position(x: addX, y: Layout.ropeY(x: addX, width: width) + 19)
+                let layerX = Layout.x(index: live.count + 1, count: count, width: width,
+                                      visible: line.visibleCount, scroll: line.scroll)
+                NewLayerClip(line: line)
+                    .position(x: layerX, y: Layout.ropeY(x: layerX, width: width) + 29)
+                let deleteX = Layout.x(index: live.count + 2, count: count, width: width,
+                                       visible: line.visibleCount, scroll: line.scroll)
+                DeleteLayerClip(line: line)
+                    .position(x: deleteX, y: Layout.ropeY(x: deleteX, width: width) + 19)
             }
             .animation(.spring(response: 0.55, dampingFraction: 0.78), value: live.map(\.id))
             .animation(.easeInOut(duration: 0.3), value: line.items.isEmpty)
@@ -92,6 +98,32 @@ struct LineView: View {
         .onPreferenceChange(HitRectsKey.self) { rects in
             line.hitRects = rects
         }
+    }
+}
+
+private struct DeleteLayerClip: View {
+    @ObservedObject var line: Line
+    var body: some View {
+        Button(action: { line.onDeleteLayer() }) {
+            VStack(spacing: 2) {
+                Clothespin().frame(width: 38, height: 30)
+                Text(L("Delete layer"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(line.canDeleteLayer ? Color.red : Color.secondary)
+            }
+            .frame(width: 110, height: 62)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!line.canDeleteLayer)
+        .opacity(line.canDeleteLayer ? 1 : 0.45)
+        .help(line.canDeleteLayer ? L("Delete the current layer; source files are kept")
+                                 : L("Keep at least one layer"))
+        .accessibilityLabel(L("Delete layer"))
+        .background(GeometryReader { geometry in
+            Color.clear.preference(key: HitRectsKey.self,
+                                   value: [Line.deleteLayerClipID: geometry.frame(in: .global)])
+        })
     }
 }
 

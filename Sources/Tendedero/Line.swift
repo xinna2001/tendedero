@@ -47,8 +47,11 @@ final class Line: ObservableObject {
     var hitRects: [UUID: CGRect] = [:]
     static let emptyClipID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     static let newLayerClipID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+    static let deleteLayerClipID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+    static let trailingClipCount = 3
     var onNewNote: () -> Void = {}
     var onNewLayer: () -> Void = {}
+    var onDeleteLayer: () -> Void = {}
     var onEditNote: (UUID) -> Void = { _ in }
     var onDeleteNote: (UUID) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
@@ -58,6 +61,7 @@ final class Line: ObservableObject {
     private(set) var storageError: String?
 
     var activeLayerName: String { layers.first { $0.id == activeLayerID }?.name ?? L("Daily") }
+    var canDeleteLayer: Bool { layers.count > 1 }
     var layerPosition: String {
         "\(activeLayerName) · \((layers.firstIndex { $0.id == activeLayerID } ?? 0) + 1)/\(max(1, layers.count))"
     }
@@ -239,7 +243,7 @@ final class Line: ObservableObject {
 
     /// Moves along a line that holds more than fit, from a scroll gesture.
     func scroll(by delta: CGFloat) {
-        let most = CGFloat(max(0, items.count - (visibleCount - 1))) * Layout.spacing
+        let most = CGFloat(max(0, liveCount + Self.trailingClipCount - visibleCount)) * Layout.spacing
         let next = min(most, max(0, scroll + delta))
         if next != scroll { scroll = next }
     }
@@ -382,10 +386,20 @@ final class Line: ObservableObject {
     func createLayer() -> Bool {
         guard let layerStore else { return false }
         do {
-            _ = try layerStore.create(name: String(format: L("Layer %d"), layers.count + 1))
+            var number = layers.count + 1
+            while layers.contains(where: { $0.name == String(format: L("Layer %d"), number) }) { number += 1 }
+            _ = try layerStore.create(name: String(format: L("Layer %d"), number))
             restoreActiveLayer()
             return true
         } catch { onError(error.localizedDescription); return false }
+    }
+
+    /// The caller handles confirmation. Throws so bridge callers also receive
+    /// precise errors rather than a success receipt after a failed disk write.
+    func deleteLayer(_ id: UUID) throws {
+        guard let layerStore else { throw LayerStoreError.invalidDocument }
+        try layerStore.delete(id)
+        restoreActiveLayer()
     }
 
     @discardableResult

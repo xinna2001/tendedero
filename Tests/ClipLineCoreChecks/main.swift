@@ -44,6 +44,13 @@ final class CoreChecks {
         try roundTrip.validate()
         checkThrows(try BridgeRequest(id: UUID(), operation: "note.update", text: "x", noteID: UUID()).validate())
         checkThrows(try BridgeRequest(id: UUID(), operation: "shell.execute").validate())
+        try BridgeRequest(id: UUID(), operation: "layer.list").validate()
+        checkThrows(try BridgeRequest(id: UUID(), operation: "layer.delete").validate())
+        let layerID = UUID()
+        let deletion = BridgeRequest(id: UUID(), operation: "layer.delete", layerID: layerID)
+        let decoded = try JSONDecoder().decode(BridgeRequest.self, from: JSONEncoder().encode(deletion))
+        try decoded.validate()
+        checkEqual(decoded.layerID, layerID)
     }
 
     func testEscapedCharactersAtLargeSizesStillRoundTrip() throws {
@@ -116,6 +123,67 @@ final class CoreChecks {
         checkEqual(layers.layers.count, 1)
     }
 
+    func testDeleteLayersKeepsFirstTwoAndAllSourcesAcrossRestart() throws {
+        let notes = try store()
+        let note = try notes.create(text: "must survive layer deletion")
+        let source = notes.url(for: note.id)
+        let original = try Data(contentsOf: source)
+        let layers = try LayerStore(url: notes.root.appendingPathComponent("layers.json"),
+                                   legacyPaths: ["/first/card"])
+        for number in 2...11 {
+            _ = try layers.create(name: "Layer \(number)")
+            try layers.replaceActivePaths(number == 11 ? [source.path] : ["/layer/\(number)/card"])
+        }
+        let firstTwo = Array(layers.layers.prefix(2))
+        for layer in layers.layers.dropFirst(2).reversed() { try layers.delete(layer.id) }
+        checkEqual(layers.layers, firstTwo)
+        checkEqual(layers.activeID, firstTwo[1].id)
+        checkEqual(try Data(contentsOf: source), original)
+        let restart = try LayerStore(url: layers.url)
+        checkEqual(restart.layers, firstTwo)
+        checkEqual(restart.activeID, firstTwo[1].id)
+    }
+
+    func testDeleteActiveAndInactiveLayersAndProtectLastLayer() throws {
+        let notes = try store()
+        let layers = try LayerStore(url: notes.root.appendingPathComponent("layers.json"))
+        let first = layers.activeID
+        let middle = try layers.create(name: "Middle").id
+        let last = try layers.create(name: "Last").id
+        try layers.select(middle)
+        try layers.delete(middle)
+        checkEqual(layers.activeID, first)
+        checkEqual(layers.layers.map(\.id), [first, last])
+        let inactive = try layers.create(name: "Inactive").id
+        try layers.select(first)
+        try layers.delete(inactive)
+        checkEqual(layers.activeID, first)
+        try layers.delete(first)
+        checkEqual(layers.activeID, last)
+        let disk = try Data(contentsOf: layers.url)
+        checkThrows(try layers.delete(last))
+        checkThrows(try layers.delete(UUID()))
+        checkEqual(layers.activeID, last)
+        checkEqual(layers.layers.count, 1)
+        checkEqual(try Data(contentsOf: layers.url), disk)
+    }
+
+    func testFailedDeleteWritePreservesMemoryAndSourceFiles() throws {
+        let notes = try store()
+        let source = notes.url(for: try notes.create(text: "untouched").id)
+        let storage = notes.root.appendingPathComponent("state")
+        let layers = try LayerStore(url: storage.appendingPathComponent("layers.json"))
+        _ = try layers.create(name: "Second")
+        try layers.replaceActivePaths([source.path])
+        let before = layers.layers, active = layers.activeID
+        try FileManager.default.removeItem(at: storage)
+        try Data("not a directory".utf8).write(to: storage)
+        checkThrows(try layers.delete(active))
+        checkEqual(layers.layers, before)
+        checkEqual(layers.activeID, active)
+        checkEqual(try NoteStore.decode(source).text, "untouched")
+    }
+
 }
 
 extension CoreChecks {
@@ -137,6 +205,12 @@ extension CoreChecks {
         print("PASS twenty layers cycle, rename and preserve thirty cards each")
         try testInvalidAndFailedLayerWritesNeverReplaceExistingState()
         print("PASS corrupt data and failed writes preserve existing state")
+        try testDeleteLayersKeepsFirstTwoAndAllSourcesAcrossRestart()
+        print("PASS delete last nine layers, preserve first two and source files across restart")
+        try testDeleteActiveAndInactiveLayersAndProtectLastLayer()
+        print("PASS delete first/middle/last/inactive layers and protect last layer")
+        try testFailedDeleteWritePreservesMemoryAndSourceFiles()
+        print("PASS failed deletion preserves in-memory state and source files")
     }
 }
 
